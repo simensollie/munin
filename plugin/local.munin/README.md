@@ -83,7 +83,7 @@ field of the `event` reply is for.
 | `detected` | dim level bars and the app label |
 | `recording` | pulsing red dot and `HH:MM:SS` |
 | `ending` | the same red dot held steady, still counting |
-| `captured` | static level bars and the queue depth (no count when transcription is disabled) — the audio is safe and nothing is running |
+| `captured` | static level bars and the queue depth; a bare count, in foreground, when transcription is disabled — the audio is safe and nothing is running |
 | `transcribing` | a turning refresh glyph and the queue depth |
 | `done` | a tick and "Transcript ready", for 30 s |
 | `failed` | an exclamation and "Retry", until it is acknowledged |

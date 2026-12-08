@@ -223,8 +223,10 @@ class Worker:
         if session.state != "pending":
             raise StateError(f"cannot process a session in state {session.state!r}")
 
-        backend = get_backend(self.config.transcribe.backend)
-        session.transition("transcribing", by="munin-work")
+        backend = get_backend(self.config.transcribe.backend, self.config)
+        # pending_reason is non-null only in ``pending`` (contracts section 3); a
+        # retry that succeeds must not carry the old reason into ``done``.
+        session.transition("transcribing", by="munin-work", pending_reason=None)
 
         try:
             transcript = run_pipeline(session, backend)
@@ -301,7 +303,7 @@ class Worker:
         sleep loop inside ``drain`` itself.
         """
         del once  # see docstring
-        backend = get_backend(self.config.transcribe.backend)
+        backend = get_backend(self.config.transcribe.backend, self.config)
         available = backend.available()
         # Distinct sessions, not transitions: a session that is claimed and then
         # processed in the same sweep was one session's worth of work, and the

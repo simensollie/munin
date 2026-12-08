@@ -11,6 +11,11 @@
 // Deliberately dependency-free: node:test and node:assert only, so this runs
 // on the system node with nothing installed.
 
+// Clock and day formatting are local-time by design (the bar's own clock is),
+// so pin the zone: the fixtures are written in Norwegian time and the "just
+// after midnight" case would read as the same day in UTC.
+process.env.TZ = "Europe/Oslo";
+
 import test from "node:test";
 import assert from "node:assert/strict";
 import { loadModel } from "./model_shim.mjs";
@@ -269,6 +274,20 @@ test("parseSessions reads the CLI's list payload", () => {
   assert.match(M.sessionMeta(list[0]), /no transcription backend configured/);
 });
 
+test("a recent row carries its day unless it started today", () => {
+  const row = (iso) => M.parseSessions(JSON.stringify({ sessions: [
+    { id: "x", state: "pending", started_at: iso, duration_seconds: 600 }] }))[0];
+  // T0 is 2026-09-14T13:25:08+02:00, a Monday.
+  assert.equal(M.sessionMeta(row("2026-09-14T08:30:00+02:00"), T0), "08:30 · 10 min");
+  assert.equal(M.sessionMeta(row("2026-09-13T08:30:00+02:00"), T0), "yesterday 08:30 · 10 min");
+  assert.equal(M.sessionMeta(row("2026-09-10T15:22:00+02:00"), T0), "Thu 15:22 · 10 min");
+  assert.equal(M.sessionMeta(row("2026-09-07T15:22:00+02:00"), T0), "7 Sep 15:22 · 10 min");
+  assert.equal(M.sessionMeta(row("2025-12-24T15:22:00+01:00"), T0), "24 Dec 2025 15:22 · 10 min");
+  // Just after midnight, yesterday is still yesterday, not "today minus 24 h".
+  const justAfterMidnight = Date.parse("2026-09-15T00:10:00+02:00");
+  assert.equal(M.sessionMeta(row("2026-09-14T23:50:00+02:00"), justAfterMidnight), "yesterday 23:50 · 10 min");
+});
+
 test("parseSessions survives junk and a missing title", () => {
   assert.deepEqual(M.parseSessions("nonsense"), []);
   assert.deepEqual(M.parseSessions('{"sessions": null}'), []);
@@ -340,6 +359,39 @@ test("liveCalls keeps an owner PipeWire gave no pid for", () => {
   assert.equal(calls.length, 1);
   assert.equal(calls[0].key, "client:12");
   assert.equal(calls[0].pid, 0);
+});
+
+test("ownerKey prefers the pid, then the PipeWire client, then the node", () => {
+  assert.equal(M.ownerKey(542680, "73", 108), "pid:542680");
+  assert.equal(M.ownerKey("542680", "73", 108), "pid:542680");
+  assert.equal(M.ownerKey(0, "73", 108), "client:73");
+  assert.equal(M.ownerKey(undefined, 73, 108), "client:73");
+  assert.equal(M.ownerKey(0, "", 108), "node:108");
+  assert.equal(M.ownerKey("junk", undefined, 108), "node:108");
+});
+
+test("meterCallKey follows the first live call that has a playback stream", () => {
+  // The key, not the handle: the meter has to cover every playback stream of
+  // that owner, because Teams moves the meeting audio to a new output when the
+  // headset flips to its call profile and the handle's stream goes silent.
+  const calls = [
+    { key: "client:73", pid: 0, client_name: "loopback", playback_handle: "" },
+    { key: "pid:542680", pid: 542680, client_name: "Teams", playback_handle: "112521" },
+    { key: "pid:9", pid: 9, client_name: "Chromium", playback_handle: "7" },
+  ];
+  assert.equal(M.meterCallKey(calls), "pid:542680");
+  assert.equal(M.meterCallKey([]), "");
+  assert.equal(M.meterCallKey(null), "");
+  assert.equal(M.meterCallKey([{ key: "pid:1", playback_handle: "" }]), "");
+});
+
+test("maxLevel is the loudest stream, clamped, and silence for nothing", () => {
+  // Four Teams outputs, one carrying audio: the meter must show that one.
+  assert.equal(M.maxLevel([0, 0, 0.31, 0]), 0.31);
+  assert.equal(M.maxLevel([0.2, 1.7]), 1);
+  assert.equal(M.maxLevel([]), 0);
+  assert.equal(M.maxLevel([NaN, "x", -0.5]), 0);
+  assert.equal(M.maxLevel(undefined), 0);
 });
 
 test("diffCalls fires once per transition, not once per scan", () => {
@@ -511,6 +563,16 @@ test("a split parent reads as settled, not as queued work (D26)", () => {
   assert.match(M.sessionMeta(rows[0]), /split in two/);
 });
 
+test("a skipped session reads as settled, with its audio kept", () => {
+  const rows = M.parseSessions(
+    JSON.stringify({ sessions: [{ id: "s1", state: "skipped", title: "Weekly quality sync" }] }),
+  );
+  assert.equal(rows[0].state, "skipped");
+  assert.equal(M.sessionGlyph(rows[0].state), M.sessionGlyph("done"));
+  assert.notEqual(M.sessionGlyph(rows[0].state), M.sessionGlyph("failed"));
+  assert.match(M.sessionMeta(rows[0]), /skipped, audio kept/);
+});
+
 test("a running recording offers Split here (D26)", () => {
   assert.deepEqual(M.secondaryAction("recording"), {
     label: "Split here",
@@ -576,16 +638,37 @@ test("a pending session is waiting, not failed", () => {
   assert.equal(M.sessionGlyph("unknown"), M.GLYPH_FAILED);
 });
 
-test("with no backend the bar shows static level bars and no count", () => {
+test("with no backend the bar shows static level bars and a bare count", () => {
   const view = M.parseState(stateJson({ state: "captured", queue_depth: 3,
     transcription_backend: "none", updated_at: "2026-09-14T13:25:08+02:00" }));
   assert.equal(M.deferred(view, T0), true);
   assert.equal(M.barGlyphFor(view, T0), M.GLYPH);
-  assert.equal(M.barToneFor(view, T0), "dim");
-  assert.equal(M.barLabel(view, T0), "");
+  // Foreground, not dim: this is the resting state, and dim made it vanish.
+  assert.equal(M.barToneFor(view, T0), "foreground");
+  // A number, never "queued": nothing is going to drain it.
+  assert.equal(M.barLabel(view, T0), "3");
   assert.equal(M.barSpins(M.effectiveState(view, T0)), false);
+  assert.equal(M.barFilledFor(view, T0), false);
   assert.match(M.tooltipText(view, T0), /no transcription backend/);
   assert.match(M.tooltipText(view, T0), /3 captured/);
+
+  const empty = M.parseState(stateJson({ state: "captured", queue_depth: 0,
+    transcription_backend: "none", updated_at: "2026-09-14T13:25:08+02:00" }));
+  assert.equal(M.barLabel(empty, T0), "");
+});
+
+test("the chip is filled only while something is in flight", () => {
+  for (const s of ["recording", "ending", "transcribing"])
+    assert.equal(M.barFilled(s), true, s);
+  for (const s of ["idle", "detected", "captured", "done", "failed"])
+    assert.equal(M.barFilled(s), false, s);
+  const working = M.parseState(stateJson({ state: "transcribing", queue_depth: 1,
+    transcription_backend: "local", updated_at: "2026-09-14T13:25:08+02:00" }));
+  assert.equal(M.barFilledFor(working, T0), true);
+  // With no backend `transcribing` is not work in progress (see deferred).
+  const parked = M.parseState(stateJson({ state: "transcribing", queue_depth: 1,
+    transcription_backend: "none", updated_at: "2026-09-14T13:25:08+02:00" }));
+  assert.equal(M.barFilledFor(parked, T0), false);
 });
 
 test("with a real backend the queue still reads as work", () => {

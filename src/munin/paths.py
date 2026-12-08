@@ -19,6 +19,8 @@ __all__ = [
     "SOCKET_NAME",
     "STATE_NAME",
     "SLUG_MAX_LENGTH",
+    "backend_venv",
+    "models_dir",
     "FALLBACK_SLUG",
     "munin_home",
     "recordings_root",
@@ -89,6 +91,16 @@ def inbox_dir(home: Path, name: str = "inbox") -> Path:
 
 def voices_dir(home: Path, name: str = "voices") -> Path:
     """``<home>/voices`` -- created but unused in the PoC."""
+    return home / name
+
+
+def models_dir(home: Path, name: str = "models") -> Path:
+    """``~/munin/models``: HF_HOME for the backend venv and its manifest (D18)."""
+    return home / name
+
+
+def backend_venv(home: Path, name: str = ".venv") -> Path:
+    """``~/munin/.venv``: the model stack's interpreter, never Munin's (D23)."""
     return home / name
 
 

@@ -79,6 +79,7 @@ SessionState = Literal[
     "failed",
     "split",
     "discarded",
+    "skipped",
 ]
 
 STATES: tuple[str, ...] = (
@@ -91,6 +92,7 @@ STATES: tuple[str, ...] = (
     "failed",
     "split",
     "discarded",
+    "skipped",
 )
 
 #: ``(from, to) -> writer``. The only legal transitions, and who may write them.
@@ -127,10 +129,17 @@ TRANSITIONS: dict[tuple[str | None, str], str] = {
     # job (spec 11), not a button's.
     ("recording", "discarded"): "munin-rec",
     ("ending", "discarded"): "munin-rec",
+    # A session the user does not want transcribed here: already transcribed
+    # elsewhere, or not worth the hours. ``munin skip`` moves it out of the
+    # worker's sweep for good; the audio and the record stay. Terminal, and
+    # only from the states where the worker still owes a transcript (``failed``
+    # is terminal already and outside the sweep).
+    ("captured", "skipped"): "munin",
+    ("pending", "skipped"): "munin",
 }
 
 #: Terminal states: nothing transitions out of them.
-TERMINAL: frozenset[str] = frozenset({"done", "failed", "split", "discarded"})
+TERMINAL: frozenset[str] = frozenset({"done", "failed", "split", "discarded", "skipped"})
 
 #: States the daemon may find after its own crash, and what they become.
 DAEMON_STATES: frozenset[str] = frozenset({"recording", "ending"})

@@ -98,6 +98,7 @@ the series-level opt-out stay with M9.
 |---|---|---|
 | `[m365]` config | absent | `enabled` (false), `tenant_id`, `client_id`, `calendar_refresh_seconds` (300), `direct_calls` (true), `export_hold_seconds` (600) |
 | `munin m365` | absent | `login` (OAuth device code), `status`, `logout`, `refresh` |
+| `munin models` | absent | `pull [--only no\|en]` builds `~/munin/.venv` and downloads the `local` backend's models; `status [--json]` (local-backend-v1, 2026-10-27) |
 | `~/munin/m365/calendar.json` | absent | Worker-written copy of ±12 h of calendar, mode 0600 in a 0700 dir. Subject, times, event id, online flag, attendee *count*. |
 | `session.json` `calendar_event_id` | always `null` | the matched event's id, or `null` |
 | `session.json` `enrichment` | absent | `null`, or `{title_from: "calendar"\|"direct-call"\|null, original_title, decided_at, reason?}` |
@@ -1666,3 +1667,32 @@ failure mark. `munin mix --all` skips it.
 shell (no QML test runner on this machine, §16.4); a discard against a real
 PipeWire capturer, where `stop()` must bring the encoders down before the
 tracks are unlinked, which the fake does trivially.
+
+## 18. Skipping sessions that will not be transcribed here (added 2026-10-28)
+
+The `local` backend arrived with 54 sessions sitting `pending` that had already
+been transcribed in another tool. `backend = "local"` would have drained them
+all, oldest first, for the better part of a working day. The user needs a way
+to say "not these" that the worker respects and an auditor can read.
+
+**§4, the state machine.** One terminal state and two transitions, written by
+`munin` (`failed` is terminal already and outside the sweep, so it needs no edge):
+
+| From | To | Written by | When |
+|---|---|---|---|
+| `captured`/`pending` | `skipped` | `munin` | `munin skip` decided this session is not to be transcribed here. Terminal. Audio and record kept; the reason is the `note` of the `history[]` row. |
+
+`skipped` joins `TERMINAL` and `mixdown.SKIP_STATES`, so the worker's sweep,
+`munin mix --all` and the queue depth all ignore it. Nothing deletes the audio:
+that is still retention's job (spec §11). It is not `done`, which promises a
+`transcript.txt` in the directory, and not `discarded`, which promises the audio
+is gone.
+
+**§11, the CLI.** One row:
+
+| Command | Args | Does |
+|---|---|---|
+| `skip` | `[session ...]` `--before YYYY-MM-DD` `--reason TEXT` `--yes` | Move sessions to `skipped`. Ids, or every `captured`/`pending` session that started before the day. Lists what it would do and stops unless `--yes`. Reads the spool directly, so it works with the daemon down and never touches a live recording. Exit 2 for bad arguments, 4 when a named session is not in a skippable state or was claimed between the listing and the write. |
+
+**The plugin.** `skipped` joins `SESSION_STATES`, renders with the settled glyph
+and "skipped, audio kept".

@@ -112,12 +112,13 @@ def test_process_success_writes_transcript_and_transitions_to_done(tmp_path, mon
     session = _make_session(tmp_path, state="pending")
     worker = Worker(_config(tmp_path))
     worker.spool = FakeSpool([session])
-    monkeypatch.setattr("munin.worker.get_backend", lambda name: SucceedingBackend())
+    monkeypatch.setattr("munin.worker.get_backend", lambda name, config=None: SucceedingBackend())
 
     worker.process(session)
 
     assert session.state == "done"
     assert session.history[-1]["to"] == "done"
+    assert session.pending_reason is None
 
     txt_path = session.directory / "transcript.txt"
     assert txt_path.read_text(encoding="utf-8") == "[00:00:00 - 00:00:02] Ola Nordmann: Hei.\n"
@@ -155,7 +156,7 @@ def test_a_degraded_segment_is_announced_before_the_transcript(tmp_path, monkeyp
     )
     worker = Worker(_config(tmp_path))
     worker.spool = FakeSpool([session])
-    monkeypatch.setattr("munin.worker.get_backend", lambda name: SucceedingBackend())
+    monkeypatch.setattr("munin.worker.get_backend", lambda name, config=None: SucceedingBackend())
 
     worker.process(session)
 
@@ -181,11 +182,28 @@ def test_process_none_backend_leaves_pending_reason(tmp_path):
     assert not (session.directory / "transcript.txt").exists()
 
 
+def test_a_retry_that_succeeds_clears_the_old_pending_reason(tmp_path, monkeypatch):
+    # Contracts section 3: pending_reason is non-null only in ``pending``. A
+    # session parked by the ``none`` backend and later transcribed by ``local``
+    # must not carry "no transcription backend configured" into ``done``.
+    session = _make_session(tmp_path, state="pending")
+    session.pending_reason = "no transcription backend configured"
+    session.save()
+    worker = Worker(_config(tmp_path))
+    worker.spool = FakeSpool([session])
+    monkeypatch.setattr("munin.worker.get_backend", lambda name, config=None: SucceedingBackend())
+
+    worker.process(session)
+
+    assert session.state == "done"
+    assert session.pending_reason is None
+
+
 def test_process_unexpected_exception_marks_failed_and_keeps_audio(tmp_path, monkeypatch):
     session = _make_session(tmp_path, state="pending")
     worker = Worker(_config(tmp_path))
     worker.spool = FakeSpool([session])
-    monkeypatch.setattr("munin.worker.get_backend", lambda name: RaisingBackend())
+    monkeypatch.setattr("munin.worker.get_backend", lambda name, config=None: RaisingBackend())
 
     worker.process(session)
 
@@ -239,7 +257,7 @@ def test_drain_claims_then_processes_in_one_sweep(tmp_path, monkeypatch):
     already_pending = _make_session(tmp_path, state="pending", session_id="s-pending")
     worker = Worker(_config(tmp_path))
     worker.spool = FakeSpool([captured, already_pending])
-    monkeypatch.setattr("munin.worker.get_backend", lambda name: SucceedingBackend())
+    monkeypatch.setattr("munin.worker.get_backend", lambda name, config=None: SucceedingBackend())
 
     touched = worker.drain()
 
@@ -358,7 +376,7 @@ def test_drain_skips_a_session_the_daemon_reopened_mid_sweep(tmp_path, monkeypat
     other = _make_session(tmp_path, state="captured", session_id="s-other")
     worker = Worker(_config(tmp_path))
     worker.spool = FakeSpool([reopened, other])
-    monkeypatch.setattr("munin.worker.get_backend", lambda name: SucceedingBackend())
+    monkeypatch.setattr("munin.worker.get_backend", lambda name, config=None: SucceedingBackend())
 
     original = reopened.transition
 
@@ -382,7 +400,7 @@ def test_drain_skips_a_session_reopened_before_processing(tmp_path, monkeypatch)
     session = _make_session(tmp_path, state="pending", session_id="s-pending")
     worker = Worker(_config(tmp_path))
     worker.spool = FakeSpool([session])
-    monkeypatch.setattr("munin.worker.get_backend", lambda name: SucceedingBackend())
+    monkeypatch.setattr("munin.worker.get_backend", lambda name, config=None: SucceedingBackend())
 
     def racing(to: str, *, by: str, **fields: object) -> None:
         raise StateError("session.json says recording but this process holds pending")

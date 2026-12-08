@@ -476,3 +476,47 @@ def test_bluetoothctl_missing_is_a_warning(installed: FakeMachine) -> None:
     checks = _run(installed)
     assert checks["bluetoothctl"].status == "warn"
     assert "munin-audiofix" in checks["bluetoothctl"].detail
+
+
+# -- the local backend (local-backend-v1) -------------------------------------
+
+
+def test_local_backend_without_models_fails_and_needs_the_worker(installed: FakeMachine) -> None:
+    from dataclasses import replace
+
+    from munin.config import TranscribeConfig
+
+    cfg = replace(_config(installed), transcribe=TranscribeConfig(backend="local"))
+    checks = _by_name(run_checks(cfg, home=installed.home, env=installed.env, platform="linux"))
+    assert checks["transcription"].status == "fail"
+    assert "munin models pull" in checks["transcription"].detail
+    # A real backend makes the worker load-bearing: a missing unit is a failure now.
+    assert checks["worker unit"].status in ("fail", "warn")
+    assert "backend 'local' is configured" in checks["worker unit"].detail
+
+
+def test_local_backend_with_models_reports_settings(installed: FakeMachine) -> None:
+    from dataclasses import replace
+
+    from munin import paths
+    from munin.config import LocalConfig, TranscribeConfig
+    from munin.models import Manifest, ManifestEntry, write_manifest
+
+    cfg = replace(
+        _config(installed),
+        transcribe=TranscribeConfig(backend="local", local=LocalConfig(language="no", keep_warm=True)),
+    )
+    venv_python = paths.backend_venv(cfg.home) / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("", encoding="utf-8")
+    model_path = paths.models_dir(cfg.home) / "NbAiLab--nb-whisper-large"
+    model_path.mkdir(parents=True)
+    manifest = Manifest()
+    manifest.models["NbAiLab/nb-whisper-large"] = ManifestEntry(
+        name="NbAiLab/nb-whisper-large", path=str(model_path), pulled_at="t"
+    )
+    write_manifest(paths.models_dir(cfg.home), manifest)
+    checks = _by_name(run_checks(cfg, home=installed.home, env=installed.env, platform="linux"))
+    assert checks["transcription"].status == "warn"
+    assert "keep_warm set but not enforced" in checks["transcription"].detail
+    assert "language no" in checks["transcription"].detail

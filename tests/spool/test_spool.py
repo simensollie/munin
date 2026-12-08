@@ -821,4 +821,6 @@ def test_every_state_is_reachable_and_every_transition_is_between_states() -> No
                 (None, "captured"),
                 ("captured", "split"),
                 ("pending", "split"),
+                ("captured", "skipped"),
+                ("pending", "skipped"),
             }

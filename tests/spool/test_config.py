@@ -325,3 +325,47 @@ def test_the_template_carries_audio_repair() -> None:
     from munin.config import DEFAULT_CONFIG_TOML
 
     assert 'audio_repair = "munin-audiofix"' in DEFAULT_CONFIG_TOML
+
+
+# -- [transcribe.local] (local-backend-v1) -----------------------------------
+
+
+def test_local_table_defaults_and_overrides(munin_home: Path) -> None:
+    assert load().transcribe.local.model_no == "NbAiLab/nb-whisper-large"
+    assert load().transcribe.local.compute_type == "auto"
+    write(munin_home, '[transcribe]\nbackend = "local"\n\n[transcribe.local]\n'
+                      'device = "cpu"\nlanguage = "no"\ncpu_threads = 8\nkeep_warm = true\n')
+    cfg = load()
+    assert cfg.transcribe.backend == "local"
+    assert cfg.transcribe.local.device == "cpu"
+    assert cfg.transcribe.local.language == "no"
+    assert cfg.transcribe.local.cpu_threads == 8
+    assert cfg.transcribe.local.keep_warm is True
+    assert cfg.unknown_keys == ()
+
+
+def test_local_table_rejects_vulkan_with_a_reason(munin_home: Path) -> None:
+    write(munin_home, '[transcribe.local]\ndevice = "vulkan"\n')
+    with pytest.raises(ConfigError, match="no Vulkan backend"):
+        load()
+
+
+def test_local_table_validates_enums_and_numbers(munin_home: Path) -> None:
+    for body, needle in (
+        ('compute_type = "int4"', "compute_type"),
+        ('language = "sv"', "language"),
+        ("beam_size = 0", "beam_size"),
+        ("cpu_threads = -1", "cpu_threads"),
+        ('model_no = ""', "model_no"),
+    ):
+        write(munin_home, f"[transcribe.local]\n{body}\n")
+        with pytest.raises(ConfigError, match=needle):
+            load()
+
+
+def test_unknown_backend_and_unknown_local_key(munin_home: Path) -> None:
+    write(munin_home, '[transcribe]\nbackend = "whisper"\n')
+    with pytest.raises(ConfigError, match="backend must be one of"):
+        load()
+    write(munin_home, '[transcribe.local]\nmodel = "x"\n')
+    assert load().unknown_keys == ("transcribe.local.model",)

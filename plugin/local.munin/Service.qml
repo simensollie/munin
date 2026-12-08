@@ -172,9 +172,7 @@ Item {
 
             var pid = Number(p["application.process.id"] || 0);
             if (isNaN(pid) || pid < 0) pid = 0;
-            var clientId = String(p["client.id"] || "");
-            var key = pid > 0 ? "pid:" + pid
-                : (clientId !== "" ? "client:" + clientId : "node:" + n.id);
+            var key = Model.ownerKey(pid, p["client.id"], n.id);
 
             var owner = owners[key];
             if (!owner) {
@@ -457,23 +455,29 @@ Item {
 
     readonly property var micNode: Pipewire.defaultAudioSource
 
-    readonly property var appNode: {
-        if (!service.metersEnabled) return null;
-        var handle = "";
-        for (var i = 0; i < service.liveCalls.length; i++)
-            if (service.liveCalls[i].playback_handle) {
-                handle = service.liveCalls[i].playback_handle;
-                break;
-            }
-        if (handle === "") return null;
+    // Every playback stream of the call, not only the one whose handle went to
+    // the daemon. Teams opens a fresh output when the headset flips to its
+    // call profile at join time and the meeting audio moves there, while the
+    // older outputs stay open and silent (seen 2026-11-04: four Teams
+    // playback streams, one carrying audio). The daemon's process sink
+    // collects all of them; a meter on the first handle alone read "--"
+    // through the whole call. Model.meterCallKey picks the call, and
+    // Model.ownerKey is the same grouping the detection walk uses.
+    readonly property var appNodes: {
+        if (!service.metersEnabled) return [];
+        var key = Model.meterCallKey(service.liveCalls);
+        if (key === "") return [];
+        var out = [];
         var nodes = service.streamNodes;
         for (var j = 0; j < nodes.length; j++) {
             var n = nodes[j];
-            if (!n || !n.ready) continue;
+            if (!n || !n.ready || n.isSink !== true) continue;
             var p = nodeProps(n);
-            if (String(p["object.serial"] || n.id || "") === handle) return n;
+            var pid = Number(p["application.process.id"] || 0);
+            if (isNaN(pid) || pid < 0) pid = 0;
+            if (Model.ownerKey(pid, p["client.id"], n.id) === key) out.push(n);
         }
-        return null;
+        return out;
     }
 
     PwObjectTracker {
@@ -486,14 +490,35 @@ Item {
         enabled: service.metersEnabled && service.micNode !== null
     }
 
-    PwNodePeakMonitor {
-        id: appPeak
-        node: service.metersEnabled ? service.appNode : null
-        enabled: service.metersEnabled && service.appNode !== null
+    // One peak monitor per playback stream of the call; the meter shows the
+    // loudest. The monitors come and go with appNodes, so a stream Teams
+    // closes takes its monitor with it and the level is recomputed from
+    // whatever is left.
+    Instantiator {
+        id: appPeaks
+        model: service.appNodes
+        delegate: PwNodePeakMonitor {
+            required property var modelData
+            node: modelData
+            enabled: service.metersEnabled
+            onPeakChanged: service.updateAppLevel()
+        }
+        onObjectAdded: service.updateAppLevel()
+        onObjectRemoved: service.updateAppLevel()
+    }
+
+    property real appLevel: 0
+
+    function updateAppLevel() {
+        var levels = [];
+        for (var i = 0; i < appPeaks.count; i++) {
+            var m = appPeaks.objectAt(i);
+            if (m && m.enabled) levels.push(m.peak);
+        }
+        service.appLevel = Model.maxLevel(levels);
     }
 
     readonly property real micLevel: micPeak.enabled ? micPeak.peak : 0
-    readonly property real appLevel: appPeak.enabled ? appPeak.peak : 0
 
     // --- IPC, for debugging from a terminal -----------------------------
     //

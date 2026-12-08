@@ -12,11 +12,16 @@
 //
 //   idle          static level bars
 //   detected      dim level bars and the app label
-//   recording     pulsing red dot and elapsed time
+//   recording     pulsing red dot and elapsed time, on a filled chip
 //   ending        the same red dot held steady, still counting
-//   transcribing  a turning glyph and the queue depth
+//   captured      level bars and the queue depth; a bare count with no backend
+//   transcribing  a turning glyph and the queue depth, on a filled chip
 //   done          a tick, for 30 s
 //   failed        an exclamation, until it is acknowledged
+//
+// Every state sits on an underline in its own tone (sketch 01-bar-states),
+// so the widget keeps an edge in a crowded bar even when all it shows is the
+// identity glyph.
 //
 // Actions run the CLI (`munin start|stop|discard|toggle`). The widget never opens the
 // daemon socket and never captures (D20, contracts 7.2). A shell reload
@@ -38,6 +43,10 @@ Panel {
     id: root
 
     moduleName: "local.munin"
+    // `Panel`'s IpcHandler (open/close/toggle) only exists when a target is
+    // named, so `omarchy shell local.munin toggle` works like the first-party
+    // panels. Read-only convenience; the daemon is still reached via the CLI.
+    ipcTarget: "local.munin"
 
     // The plugin's own service, looked up through the capability-scoped shell
     // facade the bar injects. A plugin may reach its own id and no other, so
@@ -67,6 +76,7 @@ Panel {
     readonly property string barLabel: Model.barLabel(status, nowMs)
     readonly property string barGlyphText: Model.barGlyphFor(status, nowMs)
     readonly property bool spinning: Model.barSpinsFor(status, nowMs)
+    readonly property bool filled: Model.barFilledFor(status, nowMs)
 
     // `Panel` is not `BarWidget`, so the bar geometry it lifts off the host
     // has to be lifted here instead.
@@ -243,6 +253,40 @@ Panel {
             if (b === Qt.MiddleButton) root.runPrimary();
             else if (b === Qt.RightButton) root.run(["munin", "toggle"]);
             else root.toggle();
+        }
+
+        // The chip behind the row: a tinted fill while something is in
+        // flight, and an underline in the state's tone at all times. The
+        // fill uses the house selected-fill alpha so it reads as the same
+        // kind of highlight the workspaces use. Declared before the row so
+        // it paints under it.
+        Rectangle {
+            id: chipBack
+            visible: !root.vertical
+            anchors.centerIn: parent
+            width: chip.implicitWidth + Style.spacing.md * 2
+            height: Math.max(0, parent.height - Style.spacing.sm * 2)
+            radius: Style.spacing.xs
+            color: root.filled
+                ? Util.alpha(root.barTint, Style.selectedFillAlpha)
+                : "transparent"
+
+            Behavior on color { ColorAnimation { duration: 160 } }
+
+            Rectangle {
+                id: underline
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: Style.spacing.xxs
+                radius: height / 2
+                color: root.barTint
+                // Full strength whenever there is something to say; at
+                // rest it is a mark, not a message.
+                opacity: root.filled || root.barState !== "idle" ? 1.0 : 0.45
+
+                Behavior on opacity { NumberAnimation { duration: 160 } }
+            }
         }
 
         Row {
@@ -446,7 +490,7 @@ Panel {
                         TrackMeter {
                             width: parent.width
                             label: "Meeting"
-                            live: root.muninService !== null && root.muninService.appNode !== null
+                            live: root.muninService !== null && root.muninService.appNodes.length > 0
                             level: root.muninService ? root.muninService.appLevel : 0
                             foreground: root.foreground
                             urgent: root.urgent
@@ -642,7 +686,7 @@ Panel {
                                     width: sessionColumn.width
                                     session: modelData
                                     glyph: Model.sessionGlyph(modelData.state)
-                                    meta: Model.sessionMeta(modelData)
+                                    meta: Model.sessionMeta(modelData, root.nowMs)
                                     foreground: root.foreground
                                     urgent: root.urgent
                                     fontFamily: root.fontFamily

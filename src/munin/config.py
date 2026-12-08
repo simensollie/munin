@@ -141,10 +141,20 @@ label                 = "Microsoft Teams"
 window_title_contains = "Microsoft Teams"
 
 [transcribe]
-# "none" in the proof of concept: sessions are captured and left in the spool as
-# pending, with the reason recorded in session.json.
+# "none": sessions are captured and left in the spool as pending, with the
+# reason recorded in session.json. "local": faster-whisper on this machine;
+# run `munin models pull` first, then `munin doctor`.
 backend  = "none"
 fallback = []
+
+# [transcribe.local]
+# device = "auto"            # auto | cuda | cpu
+# compute_type = "auto"      # auto | float16 | int8 | float32 (auto: fp16 on cuda, int8 on cpu)
+# model_no = "NbAiLab/nb-whisper-large"
+# model_en = "Systran/faster-whisper-large-v3"
+# language = "auto"          # auto | no | en; a fixed language skips detection
+# cpu_threads = 0            # 0 = half the cores
+# beam_size = 5
 
 [idle]
 # Hold off the screensaver and the lock screen while recording.
@@ -233,9 +243,31 @@ class DetectionConfig:
 
 
 @dataclass(frozen=True)
+class LocalConfig:
+    """``[transcribe.local]``: the faster-whisper backend (spec 8, local-backend-v1).
+
+    ``keep_warm``, ``defer_when_busy`` and ``busy_vram_free_mb`` are the D22
+    GPU-courtesy keys. Version 1 parses them and enforces none: every job is a
+    fresh subprocess, so nothing is ever warm. ``munin doctor`` says so.
+    """
+
+    device: str = "auto"
+    compute_type: str = "auto"
+    model_no: str = "NbAiLab/nb-whisper-large"
+    model_en: str = "Systran/faster-whisper-large-v3"
+    language: str = "auto"
+    cpu_threads: int = 0
+    beam_size: int = 5
+    keep_warm: bool = False
+    defer_when_busy: bool = True
+    busy_vram_free_mb: int = 7000
+
+
+@dataclass(frozen=True)
 class TranscribeConfig:
     backend: str = "none"
     fallback: tuple[str, ...] = ()
+    local: LocalConfig = field(default_factory=LocalConfig)
 
 
 @dataclass(frozen=True)
@@ -336,6 +368,18 @@ _SCALAR_FIELDS: dict[str, dict[str, type]] = {
         "resume_window_seconds": int,
     },
     "transcribe": {"backend": str},
+    "transcribe.local": {
+        "device": str,
+        "compute_type": str,
+        "model_no": str,
+        "model_en": str,
+        "language": str,
+        "cpu_threads": int,
+        "beam_size": int,
+        "keep_warm": bool,
+        "defer_when_busy": bool,
+        "busy_vram_free_mb": int,
+    },
     "idle": {"inhibit": bool, "method": str},
     "notifications": {"enabled": bool, "glyph": str},
     "export": {"enabled": bool, "directory": str, "format": str},
@@ -350,6 +394,12 @@ _SCALAR_FIELDS: dict[str, dict[str, type]] = {
 }
 
 _DETECTION_SOURCES = ("plugin", "daemon", "off")
+_BACKENDS = ("none", "local")
+# CTranslate2 has no Vulkan (and no Metal) backend; spec 8's "vulkan" row was
+# whisper.cpp's. Named here so the error can say that rather than "unknown".
+_LOCAL_DEVICES = ("auto", "cuda", "cpu")
+_LOCAL_COMPUTE_TYPES = ("auto", "float16", "int8", "float32")
+_LOCAL_LANGUAGES = ("auto", "no", "en")
 
 # For an ad-hoc `munin start` with no detected call: record the whole output
 # mix, or leave the app track silent.
@@ -440,6 +490,44 @@ def _app_rules(raw: dict[str, Any], unknown: list[str]) -> tuple[AppRule, ...]:
     return tuple(rules)
 
 
+def _local_table(raw: dict[str, Any], unknown: list[str]) -> LocalConfig:
+    """``[transcribe.local]``, validated like any other section."""
+    transcribe = raw.get("transcribe", {})
+    table = transcribe.get("local") if isinstance(transcribe, dict) else None
+    if table is None:
+        return LocalConfig()
+    if not isinstance(table, dict):
+        raise ConfigError("[transcribe.local] must be a table")
+    known = _section({"transcribe.local": table}, "transcribe.local", unknown)
+    local = LocalConfig(**known)
+    if local.device not in _LOCAL_DEVICES:
+        hint = " (CTranslate2 has no Vulkan backend)" if local.device == "vulkan" else ""
+        raise ConfigError(
+            "[transcribe.local] device must be one of "
+            + ", ".join(_LOCAL_DEVICES)
+            + f", got {local.device!r}{hint}"
+        )
+    if local.compute_type not in _LOCAL_COMPUTE_TYPES:
+        raise ConfigError(
+            "[transcribe.local] compute_type must be one of "
+            + ", ".join(_LOCAL_COMPUTE_TYPES)
+            + f", got {local.compute_type!r}"
+        )
+    if local.language not in _LOCAL_LANGUAGES:
+        raise ConfigError(
+            "[transcribe.local] language must be one of "
+            + ", ".join(_LOCAL_LANGUAGES)
+            + f", got {local.language!r}"
+        )
+    for name, value in (("cpu_threads", local.cpu_threads), ("beam_size", local.beam_size)):
+        if value < 0 or (name == "beam_size" and value == 0):
+            raise ConfigError(f"[transcribe.local] {name} must be positive, got {value}")
+    for name, value in (("model_no", local.model_no), ("model_en", local.model_en)):
+        if not value.strip():
+            raise ConfigError(f"[transcribe.local] {name} must not be empty")
+    return local
+
+
 def _fallback_chain(raw: dict[str, Any]) -> tuple[str, ...]:
     value = raw.get("transcribe", {}).get("fallback", [])
     if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
@@ -493,7 +581,7 @@ def load(path: Path | None = None) -> Config:
         raw, "detection", unknown, ignore=frozenset({"apps"})
     )
     transcribe_known = _section(
-        raw, "transcribe", unknown, ignore=frozenset({"fallback"})
+        raw, "transcribe", unknown, ignore=frozenset({"fallback", "local"})
     )
     idle_known = _section(raw, "idle", unknown)
     notifications_known = _section(raw, "notifications", unknown)
@@ -554,6 +642,16 @@ def load(path: Path | None = None) -> Config:
     if export.enabled and not export.directory.strip():
         raise ConfigError("[export] directory must not be empty when enabled")
 
+    transcribe = TranscribeConfig(
+        **transcribe_known, fallback=_fallback_chain(raw), local=_local_table(raw, unknown)
+    )
+    if transcribe.backend not in _BACKENDS:
+        raise ConfigError(
+            "[transcribe] backend must be one of "
+            + ", ".join(_BACKENDS)
+            + f", got {transcribe.backend!r}"
+        )
+
     m365 = M365Config(**m365_known)
     if m365.enabled and not (m365.tenant_id.strip() and m365.client_id.strip()):
         raise ConfigError("[m365] tenant_id and client_id must be set when enabled")
@@ -567,9 +665,7 @@ def load(path: Path | None = None) -> Config:
         paths=PathsConfig(**paths_known),
         capture=capture,
         detection=detection,
-        transcribe=TranscribeConfig(
-            **transcribe_known, fallback=_fallback_chain(raw)
-        ),
+        transcribe=transcribe,
         idle=IdleConfig(**idle_known),
         notifications=NotificationConfig(**notifications_known),
         export=export,

@@ -173,7 +173,7 @@ BUSY_STATES = frozenset({"recording", "ending"})
 #: worker export a parent the CLI knew to skip. ``discarded`` (D27) has no
 #: audio left to mix, and a sweep that tried would report every discarded
 #: session as a failure.
-SKIP_STATES = BUSY_STATES | frozenset({"split", "discarded"})
+SKIP_STATES = BUSY_STATES | frozenset({"split", "discarded", "skipped"})
 
 
 class MixdownError(RuntimeError):

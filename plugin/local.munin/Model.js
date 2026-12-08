@@ -32,10 +32,10 @@ var STATES = ["idle", "detected", "recording", "ending",
 // is captured, safe and waiting for a backend. It is not a bar state (the
 // daemon publishes it as `captured`), and it is emphatically not `failed` --
 // mapping it there painted a red alert on every recording in the PoC.
-// `split` (D26) and `discarded` (D27) are here for the same reason: a state
-// missing from this list arrives at the widget as "unknown", which is rendered
-// exactly like a failure.
-var SESSION_STATES = STATES.concat(["pending", "split", "discarded"]);
+// `split` (D26), `discarded` (D27) and `skipped` (`munin skip`) are here for
+// the same reason: a state missing from this list arrives at the widget as
+// "unknown", which is rendered exactly like a failure.
+var SESSION_STATES = STATES.concat(["pending", "split", "discarded", "skipped"]);
 
 // Persistent audio identity, shared by the bar, panel and saved sessions.
 // Level bars rather than a waveform: at the bar's 13 px icon font a waveform
@@ -359,9 +359,11 @@ function visible(state) {
 
 // A queue nothing will drain. With `transcription_backend: "none"` a captured
 // session is the designed end state, not work in progress, so the bar shows a
-// static level meter and no count: the count lives in the panel, where the reason
-// is printed next to it. A spinner or a permanent "1 queued" would claim that
-// something is happening.
+// static level meter and a bare count, never a spinner or "queued": those
+// would claim that something is happening. The count is there because the
+// bar sits in this state for days at a time, and a lone glyph in a row of
+// nine centre widgets is not found when it is looked for. The reason the
+// count does not shrink is printed in the panel and the tooltip.
 function deferred(view, nowMs) {
     if (!view || view.transcription_backend !== "none") return false;
     var s = effectiveState(view, nowMs);
@@ -373,8 +375,12 @@ function barGlyphFor(view, nowMs) {
     return barGlyph(effectiveState(view, nowMs));
 }
 
+// Deferred is foreground, not dim. Dim was meant to read "nothing is
+// happening", but it is the state the bar sits in most of the time, and there
+// it read "nothing is here". Quiet is for `detected`, which is a call Munin
+// is deliberately not recording; a saved queue is Munin's own work.
 function barToneFor(view, nowMs) {
-    if (deferred(view, nowMs)) return "dim";
+    if (deferred(view, nowMs)) return "foreground";
     return barTone(effectiveState(view, nowMs));
 }
 
@@ -427,9 +433,24 @@ function barSpins(state) {
     return String(state || "idle") === "transcribing";
 }
 
+// The chip behind the glyph (sketch 01-bar-states): a tinted fill while
+// something is in flight, and an underline in the state's tone the rest of
+// the time. The fill is what makes a recording a block in the bar rather than
+// a dot among text; the underline is what keeps the widget findable at rest.
+// `captured` with no backend is not in flight (see deferred), so it gets the
+// underline only.
+function barFilledFor(view, nowMs) {
+    return !deferred(view, nowMs) && barFilled(effectiveState(view, nowMs));
+}
+
+function barFilled(state) {
+    var s = String(state || "idle");
+    return s === "recording" || s === "ending" || s === "transcribing";
+}
+
 function barLabel(view, nowMs) {
     if (!view) return "";
-    if (deferred(view, nowMs)) return "";
+    if (deferred(view, nowMs)) return view.queue_depth > 0 ? String(view.queue_depth) : "";
     var state = effectiveState(view, nowMs);
     var secs;
     switch (state) {
@@ -642,7 +663,9 @@ function sessionGlyph(state) {
     // A split parent (D26) is settled, not queued: its two halves carry the
     // work now. Left on the waiting glyph it would read as a session the
     // worker still owes the user a transcript for.
-    case "split": return GLYPH_DONE;
+    case "split":
+    // Skipped by the user (`munin skip`): nobody owes it a transcript.
+    case "skipped": return GLYPH_DONE;
     // Audio deleted at the user's request (D27): settled, and not a failure.
     case "discarded": return GLYPH_DISCARDED;
     case "failed":
@@ -655,15 +678,41 @@ function sessionGlyph(state) {
 // The second line of a session row. A pending session says why it is pending:
 // in the PoC every captured session lands there, and a row that only said
 // "pending" would read as a bug rather than a decision.
-function sessionMeta(session) {
+// A row says when it started. Today it is the clock alone; any other day the
+// clock is prefixed with the day, because five rows titled "Microsoft Teams
+// 08:30" from five different days are otherwise indistinguishable. Relative
+// within the week ("yesterday", "Thu"), then "26 Oct", then "26 Oct 2025".
+// English, like the rest of the panel; the shell's own clock widget is the
+// locale-aware one. `nowMs` is optional so the saved callers keep working.
+function formatDay(iso, nowMs) {
+    var ms = parseIso(iso);
+    if (isNaN(ms)) return "";
+    var now = typeof nowMs === "number" && !isNaN(nowMs) ? nowMs : Date.now();
+    var d = new Date(ms), n = new Date(now);
+    var dayOf = function (x) { return new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime(); };
+    var days = Math.round((dayOf(n) - dayOf(d)) / 86400000);
+    if (days === 0) return "";
+    if (days === 1) return "yesterday";
+    if (days > 1 && days < 7) return DAY_NAMES[d.getDay()];
+    var text = d.getDate() + " " + MONTH_NAMES[d.getMonth()];
+    return d.getFullYear() === n.getFullYear() ? text : text + " " + d.getFullYear();
+}
+
+var DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+var MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function sessionMeta(session, nowMs) {
     if (!session) return "";
     var parts = [];
     var clock = formatClock(session.started_at);
-    if (clock) parts.push(clock);
+    var day = formatDay(session.started_at, nowMs);
+    if (clock) parts.push(day ? day + " " + clock : clock);
     if (session.duration_seconds > 0) parts.push(formatDuration(session.duration_seconds));
     if (session.pending_reason) parts.push(session.pending_reason);
     else if (session.state === "failed") parts.push("audio kept");
     else if (session.state === "split") parts.push("split in two");
+    else if (session.state === "skipped") parts.push("skipped, audio kept");
     else if (session.state === "discarded") parts.push(discardedMeta(session));
     return parts.join(" · ");
 }
@@ -720,6 +769,47 @@ function identify(clientName, windowClass, windowTitle, rules, binary) {
             return { app_id: rule.app_id, label: rule.label, matched_by: "window_title" };
     }
     return null;
+}
+
+// The key Service.qml groups stream nodes by: the pid where PipeWire published
+// one on the node, the PipeWire client id otherwise, and the node id as a last
+// resort. One function, so the detection walk and the panel's meter can never
+// disagree about which nodes belong to a call.
+function ownerKey(pid, clientId, nodeId) {
+    var p = numberOr(pid, 0);
+    if (p > 0) return "pid:" + p;
+    var c = clientId === null || clientId === undefined ? "" : String(clientId);
+    if (c !== "") return "client:" + c;
+    return "node:" + String(nodeId);
+}
+
+// Which call the panel's Meeting meter follows: the first live call that has a
+// playback stream, the same choice the daemon gets as `--handle`. Returns the
+// owner key rather than the handle, because the meter has to cover *every*
+// playback stream of that owner. Teams opens a fresh output when the headset
+// flips to its call profile at join time and moves the meeting audio to it,
+// while the older outputs stay open and silent; a meter bound to the one
+// handle reads "--" for the whole call. The daemon's process sink collects
+// all of them, so the meter must too.
+function meterCallKey(calls) {
+    if (!Array.isArray(calls)) return "";
+    for (var i = 0; i < calls.length; i++) {
+        var c = calls[i];
+        if (c && c.playback_handle) return c.key ? String(c.key) : "";
+    }
+    return "";
+}
+
+// The loudest of several linear peaks, clamped to 0..1. Silence, an empty
+// list and a NaN all read as 0 so the meter draws a dash, never garbage.
+function maxLevel(levels) {
+    var out = 0;
+    if (!Array.isArray(levels)) return out;
+    for (var i = 0; i < levels.length; i++) {
+        var v = numberOr(levels[i], 0);
+        if (v > out) out = v;
+    }
+    return out > 1 ? 1 : out;
 }
 
 // Condition 1 of spec 6.3: one owner holding a playback stream and a capture

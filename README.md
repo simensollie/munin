@@ -24,6 +24,9 @@ elsewhere. `munin split` cuts a recording that turned out to hold two meetings
 into two sessions — live at the boundary, or afterwards in the file (D26).
 `munin discard` stops a recording that should not have been made and deletes
 its audio on the spot; the session record stays, marked `discarded` (D27).
+`munin skip --before 2026-10-28 --reason "..."` marks older sessions as
+not to be transcribed here, for a backlog already handled elsewhere; they move
+to the terminal `skipped` state and keep their audio.
 macOS and Windows are designed for but not built.
 
 Frozen contracts for the PoC: [`docs/superpowers/specs/2026-09-14-poc-contracts.md`](docs/superpowers/specs/2026-09-14-poc-contracts.md)
@@ -31,12 +34,13 @@ Frozen contracts for the PoC: [`docs/superpowers/specs/2026-09-14-poc-contracts.
 PoC status, what was verified live and how to install:
 [`docs/superpowers/plans/2026-09-14-poc-status.md`](docs/superpowers/plans/2026-09-14-poc-status.md).
 
-Setting the transcription models up by hand on a GPU desktop, until
-`munin models pull` exists:
+Transcription on this machine: `munin models pull` builds `~/munin/.venv`,
+downloads the two Whisper models, and `backend = "local"` in `config.toml`
+turns the worker on. Design, deviations and measured numbers:
+[`docs/superpowers/specs/2026-10-27-local-backend-v1.md`](docs/superpowers/specs/2026-10-27-local-backend-v1.md).
+The GPU-desktop playbook that preceded it, still the reference for pyannote
+diarization (not yet wired in):
 [`docs/playbooks/2026-09-15-model-setup.md`](docs/playbooks/2026-09-15-model-setup.md).
-It pins verified versions, and flags two things the spec has not caught up with:
-the diarization model named in §7.2 is now legacy upstream, and whether the
-current pyannote fits in 8 GB alongside Whisper is unmeasured.
 
 > This is a public copy of an internal design document. Customer names,
 > colleague names and internal project references have been replaced with

@@ -175,6 +175,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="rename the first half; it keeps the original title otherwise",
     )
 
+    skip_cmd = sub.add_parser(
+        "skip", help="mark sessions as not to be transcribed here (terminal, audio kept)"
+    )
+    skip_cmd.add_argument(
+        "sessions", nargs="*", default=[], help="session ids; or select with --before"
+    )
+    skip_cmd.add_argument(
+        "--before",
+        default=None,
+        metavar="YYYY-MM-DD",
+        help="every captured or pending session that started before this day",
+    )
+    skip_cmd.add_argument(
+        "--reason",
+        required=True,
+        help='why, for history[] (for example "transcribed in another tool")',
+    )
+    skip_cmd.add_argument(
+        "--yes", action="store_true", help="apply; without it, only list what would be skipped"
+    )
+
     event = sub.add_parser(
         "event",
         help="feed detection evidence from the plugin, or report an audio repair",
@@ -210,6 +231,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="login: device-code sign-in; refresh: fetch the calendar now",
     )
     m365_cmd.add_argument("--json", action="store_true")
+
+    models_cmd = sub.add_parser(
+        "models", help="the local backend's venv and model files (spec 15)"
+    )
+    models_cmd.add_argument(
+        "action",
+        choices=("pull", "status"),
+        help="pull: build ~/munin/.venv and download the configured models; status: what is there",
+    )
+    models_cmd.add_argument("--only", choices=("no", "en"), default=None)
+    models_cmd.add_argument("--json", action="store_true")
 
     daemon = sub.add_parser("daemon", help="run munin-rec")
     daemon.add_argument("--foreground", action="store_true", default=True)
@@ -583,6 +615,85 @@ def _cmd_split(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+SKIPPABLE_STATES = ("captured", "pending")
+
+
+def _cmd_skip(args: argparse.Namespace) -> int:
+    """Move sessions to the terminal ``skipped`` state so the worker leaves them.
+
+    Reads the spool directly, like ``mix`` and ``split``: it works with the
+    daemon down, and it never touches a session that is still recording. The
+    audio and the record stay (nothing but retention deletes audio, spec 11);
+    the reason lands in ``history[]`` so an auditor sees who decided what.
+    Without ``--yes`` it is a dry run, because a date range can catch more than
+    the user had in mind and the state is terminal.
+    """
+    from datetime import date
+
+    from munin.spool import Spool, StateError
+
+    if bool(args.sessions) == bool(args.before):
+        print("give session ids or --before, not both and not neither", file=sys.stderr)
+        return EXIT_USAGE
+    if not args.reason.strip():
+        print("--reason must say why", file=sys.stderr)
+        return EXIT_USAGE
+
+    spool = Spool(_config())
+    chosen = []
+    if args.before:
+        try:
+            cutoff = date.fromisoformat(args.before)
+        except ValueError:
+            print(f"--before must be YYYY-MM-DD, not {args.before!r}", file=sys.stderr)
+            return EXIT_USAGE
+        for session in spool.iter_sessions():
+            if session.state not in SKIPPABLE_STATES or session.started_at is None:
+                continue
+            if session.started_at.date() < cutoff:
+                chosen.append(session)
+    else:
+        for session_id in args.sessions:
+            session = spool.find(session_id)
+            if session is None:
+                print(f"no session {session_id}", file=sys.stderr)
+                return EXIT_PRECONDITION
+            if session.state not in SKIPPABLE_STATES:
+                print(
+                    f"{session.id} is {session.state}, not one of "
+                    f"{', '.join(SKIPPABLE_STATES)}; nothing skipped",
+                    file=sys.stderr,
+                )
+                return EXIT_PRECONDITION
+            chosen.append(session)
+
+    chosen.sort(key=lambda s: s.id)
+    if not chosen:
+        print("nothing to skip")
+        return EXIT_OK
+    for session in chosen:
+        print(
+            f"{session.id}  {session.state}  "
+            f"{_clock(session.audio_duration_seconds)}  {session.title}"
+        )
+    if not args.yes:
+        print(f"{len(chosen)} session(s) would be skipped; add --yes to apply")
+        return EXIT_OK
+
+    skipped = 0
+    for session in chosen:
+        try:
+            session.transition("skipped", by="munin", note=f"skipped: {args.reason.strip()}")
+        except StateError as exc:
+            # Resumed or claimed between the listing and now: say so, carry on.
+            print(f"{session.id}: {exc}", file=sys.stderr)
+            continue
+        spool.unlink_inbox(session)
+        skipped += 1
+    print(f"skipped: {skipped} session(s), audio kept")
+    return EXIT_OK if skipped == len(chosen) else EXIT_PRECONDITION
+
+
 def _cmd_event(args: argparse.Namespace) -> int:
     from munin import ipc
 
@@ -690,6 +801,23 @@ def _cmd_setup(args: argparse.Namespace) -> int:
     )
 
 
+def _cmd_models(args: argparse.Namespace) -> int:
+    from munin import models
+
+    if args.action == "pull":
+        return models.pull(_config(), only=args.only)
+    report = models.status(_config())
+    if args.json:
+        _emit(report)
+        return 0
+    venv = report["venv"]
+    print(f"venv: {venv['python']} ({'present' if venv['present'] else 'missing'})")
+    for row in report["models"]:
+        state = f"{row['bytes'] / 1e9:.1f} GB" if row["pulled"] else "not pulled"
+        print(f"{row['language']}: {row['model']}  {state}  {row['path']}")
+    return 0
+
+
 def _cmd_daemon(args: argparse.Namespace) -> int:
     from munin import daemon
 
@@ -738,6 +866,7 @@ _DISPATCH = {
     "stop": _cmd_stop,
     "discard": _cmd_discard,
     "split": _cmd_split,
+    "skip": _cmd_skip,
     "toggle": _cmd_toggle,
     "status": _cmd_status,
     "list": _cmd_list,
@@ -746,6 +875,7 @@ _DISPATCH = {
     "doctor": _cmd_doctor,
     "setup": _cmd_setup,
     "m365": _cmd_m365,
+    "models": _cmd_models,
     "daemon": _cmd_daemon,
     "worker": _cmd_worker,
 }

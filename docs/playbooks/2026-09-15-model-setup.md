@@ -1,6 +1,15 @@
 # Playbook: model setup on the transcription desktop
 
-Manual stand-in for `munin models pull` (spec §15), which does not exist yet.
+> **2026-10-27:** `munin models pull` now exists and does steps 1, 2 (ASR only),
+> 4 and 5 for you, on CPU or CUDA; see
+> `docs/superpowers/specs/2026-10-27-local-backend-v1.md`. Step 5's conversion
+> is unnecessary: the repo-root CT2 weights load as they are. The "v2
+> generation, 80-mel" note under step 5 was wrong; `nb-whisper-large` is a
+> large-v3 fine-tune with a 128-mel preprocessor. Steps 3, 6 and 7 (pyannote)
+> remain manual until diarization is wired in.
+
+Manual stand-in for `munin models pull` (spec §15), which did not exist when
+this was written.
 Run it once on the machine that will hold the `local` backend. Its byproduct is
 the specification for that command: every step below is something `munin models
 pull` and `munin doctor` will eventually do without being asked.

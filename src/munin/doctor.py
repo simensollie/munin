@@ -614,17 +614,22 @@ def check_worker_unit(env: DoctorEnv) -> CheckResult:
     folder, so its absence is the whole feature silently not happening -- which
     is the failure this check exists to name.
     """
+    needs_worker = env.config.export.enabled or env.config.transcribe.backend != "none"
     result = _unit_result(
         env,
         name="worker unit",
         unit_name=WORKER_UNIT_NAME,
-        missing="fail" if env.config.export.enabled else "warn",
+        missing="fail" if needs_worker else "warn",
     )
-    if env.config.export.enabled and result.status != "ok":
+    if needs_worker and result.status != "ok":
+        reason = (
+            "[export] is enabled" if env.config.export.enabled
+            else f"backend {env.config.transcribe.backend!r} is configured"
+        )
         return CheckResult(
             result.name,
             "fail" if result.status == "fail" else "warn",
-            result.detail + " -- [export] is enabled and needs this unit running",
+            result.detail + f" -- {reason} and needs this unit running",
         )
     return result
 
@@ -829,6 +834,33 @@ def check_backend(env: DoctorEnv) -> CheckResult:
             "warn",
             "backend 'none': transcription is deferred, sessions stay pending by design",
         )
+    if backend == "local":
+        from munin.backends.local import LocalBackend
+
+        local = LocalBackend(env.config)
+        reasons = local.missing()
+        if reasons:
+            return CheckResult("transcription", "fail", "backend 'local': " + "; ".join(reasons))
+        settings = env.config.transcribe.local
+        detail = (
+            f"backend 'local': {settings.device}/{settings.compute_type}, "
+            f"language {settings.language}, models pulled"
+        )
+        unenforced = [
+            name
+            for name, value in (
+                ("keep_warm", settings.keep_warm),
+                ("defer_when_busy", settings.defer_when_busy and settings.device == "cuda"),
+            )
+            if value
+        ]
+        if unenforced:
+            return CheckResult(
+                "transcription",
+                "warn",
+                detail + f" -- {', '.join(unenforced)} set but not enforced in this build",
+            )
+        return CheckResult("transcription", "ok", detail)
     return CheckResult("transcription", "ok", f"backend {backend!r}")
 
 

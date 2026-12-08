@@ -315,6 +315,14 @@ correctly without intervention.
 | `openai/whisper-large-v3` | English | ~3.1 GB |
 | `pyannote/speaker-diarization-3.1` | diarization | ~1 GB |
 
+*Amendment 2026-10-27 (local-backend-v1):* `nb-whisper-large` is a large-v3
+fine-tune (128-mel preprocessor, verified against the repo) and ships
+CTranslate2 weights at its root in fp32 (6.2 GB); `munin models pull` fetches
+those five files and nothing else. English resolves to
+`Systran/faster-whisper-large-v3`, faster-whisper's pre-converted fp16 build.
+On a CPU-only machine CTranslate2 has no fp16, so `compute_type = "auto"`
+runs int8 there; see the v1 spec for the deviation and the `float32` opt-out.
+
 The two ASR models total ~6 GB in fp16, ~7 GB with pyannote alongside during
 diarization. Model load dominates inference at this volume, so holding both
 resident (`keep_warm`) removes roughly a minute per job.
@@ -573,9 +581,9 @@ backend  = "local"
 fallback = ["ssh", "api"]     # tried in order; session stays spooled if none answer
 
 [transcribe.local]
-device = "cuda"               # cuda | vulkan | cpu
+device = "auto"               # auto | cuda | cpu (vulkan was whisper.cpp's; CTranslate2 has none)
 model_no = "NbAiLab/nb-whisper-large"
-model_en = "openai/whisper-large-v3"
+model_en = "Systran/faster-whisper-large-v3"
 keep_warm = false             # D22: VRAM free between jobs; costs ~1 min load per job
 defer_when_busy = true        # D22: wait for the GPU rather than compete with it
 busy_vram_free_mb = 7000      # below this much free VRAM, the session stays spooled
@@ -596,6 +604,12 @@ device = "cuda"               # always local, whatever the ASR backend
 CTranslate2 has no Metal backend (`device="mps"` raises `ValueError: unsupported
 device mps`), so an Apple-silicon machine is reached as `api` (whisper.cpp Metal
 or mlx-whisper behind a gateway) rather than as `local`.
+
+**Built 2026-10-27: `local`, version 1.** faster-whisper in a subprocess under
+`~/munin/.venv` (D23), language routing, per-track ASR merged into one
+timeline, tier-1 attribution from the two tracks. Diarization, glossary and
+the D22 courtesy keys are follow-ons. Full account, deviations and risks:
+[`2026-10-27-local-backend-v1.md`](2026-10-27-local-backend-v1.md).
 
 **Order of implementation: `local` first**, because it is unblocked. `ssh` next,
 because it is the availability floor — until it exists, every meeting depends on
@@ -732,10 +746,15 @@ States rendered, one at a time:
 | detected | dim level bars and app name | A call is live, Munin is not recording |
 | recording | red dot, pulsing, elapsed | Capturing |
 | ending | red dot, steady, elapsed | Streams gone, grace period running |
-| captured | static level bars | Audio saved; queue count only when transcription is configured |
+| captured | static level bars and the queue count | Audio saved; with no backend the count is bare (never "queued") and in foreground, so the resting state stays findable |
 | transcribing | turning refresh glyph with queue depth | Worker running; level bars instead when transcription is disabled |
 | done | ✓ for 30 s, then level bars | Transcript landed |
 | failed | ! until acknowledged | Audio retained; a failure that hides itself is a lost meeting |
+
+Every state sits on a chip: a thin underline in the state's tone at all times
+(dimmed at idle), and a tinted fill behind the row while something is in
+flight (recording, ending, transcribing with a real backend). Without it the
+glyph alone was lost among the nine centre widgets.
 
 While recording, the panel's action row holds *Stop and transcribe* and *Split
 here*; *Discard* (D27) sits on its own row below, dim until the first click or
