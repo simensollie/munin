@@ -213,3 +213,49 @@ within about 1 s. A dead start with neither line means the marker was missed.
 - The mic preflight signal S1 `node-error` (spec `2026-10-14-mic-preflight.md`)
   is still unimplemented and not verified. If it is built, it must watch the
   internal call node, not the loopback source.
+
+## Follow-up 2026-12-08: two weeks in the field, and a silent music volume
+
+### Change 5 in use
+
+2026-11-24 12:00 to 2026-12-08, from the journals:
+
+| | Count |
+|---|---|
+| Switches to the headset profile | 15 |
+| Started dead | 2 |
+| Repaired by the reset | 2 |
+| Resets after a hangup | 10 |
+| Failed resets | 0 |
+
+Both dead starts (2026-11-24 13:05, 2026-12-07 10:01) were calls that began
+about 1 s after the previous one ended, the case where prevention is skipped
+because the microphone is already in use. The user reports the microphone
+back about 3 s into such a call, and no other drops.
+
+### No sound from music or video, calls fine
+
+Symptom: Spotify and browser video silent on the headset, calls normal.
+
+Cause: the stored volume of the A2DP route was 0. It was left there by the
+test runs on 2026-11-24 (first zero at 10:52), not by change 5. WirePlumber
+stores a volume per route, so the call route (`headset-hf-output`) kept its
+own level while the music route (`headset-output`) was restored at 0 on
+every connect and after every call. The journal shows it as
+`spa.bluez5.device: node 1 volume 0.000000` at each restore, logged before
+the hands-free reset runs.
+
+Fix: `pactl set-sink-volume bluez_output.<MAC with underscores>.1 40%`. The
+new level is stored and survives reconnects.
+
+To check:
+
+```bash
+pactl get-sink-volume @DEFAULT_SINK@
+grep 'output:headset-output' ~/.local/state/wireplumber/default-routes
+```
+
+`channelVolumes` there is cubic: 40 % shows as 0.064.
+
+Lesson for future tests on this machine: note the sink volume before a
+synthetic run and put it back after.
