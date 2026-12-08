@@ -5,3 +5,6 @@ __pycache__/
 
 # Harness-owned worktrees for the parallel workstreams; never part of the repo.
 .claude/
+
+# Archived third-party research; never published from this repo.
+plaud-desktop-re-*.zip
