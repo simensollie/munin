@@ -268,6 +268,7 @@ class Worker:
             "schema_version": 1,
             "backend": transcript.backend,
             "language": transcript.language,
+            "language_probability": transcript.language_probability,
             "model": transcript.model,
             "segments": [
                 {"start": s.start, "end": s.end, "speaker": s.speaker, "text": s.text}

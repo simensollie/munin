@@ -26,14 +26,19 @@ Pure: no I/O, no model, no clock. Word dicts are the runner's
 from __future__ import annotations
 
 import heapq
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from munin.backends.base import TranscriptSegment
 
-__all__ = ["TrackUtterance", "merge_tracks"]
+__all__ = ["MAX_WORD_GAP_SECONDS", "TrackUtterance", "merge_tracks", "split_on_gaps"]
 
 YOU = "You"
 MEETING = "Meeting"
+# The VAD filter removes silences of 2 s and more before the model sees the
+# audio, so a longer hole between two words of one utterance is a silence the
+# model never heard, not a pause it chose to keep together.
+MAX_WORD_GAP_SECONDS = 2.0
 
 
 @dataclass(frozen=True)
@@ -85,6 +90,40 @@ class TrackUtterance:
 def _join(words: tuple[dict, ...]) -> str:
     # faster-whisper words carry their leading space; join and trim once.
     return "".join(str(w.get("word", "")) for w in words).strip()
+
+
+def split_on_gaps(
+    utterances: Iterable[TrackUtterance], *, max_gap: float = MAX_WORD_GAP_SECONDS
+) -> list[TrackUtterance]:
+    """Cut one track's utterances wherever two words are more than ``max_gap`` apart.
+
+    The model transcribes speech with the silences taken out, and an utterance
+    can come back spanning one: ten words, then three minutes of nothing, then
+    the rest, all on one row whose times cover the lot. Each piece here ends at
+    its last word and the next starts at its first, so the row says when the
+    words were spoken. No word is dropped and none moves. An utterance without
+    word timings passes through untouched.
+    """
+    out: list[TrackUtterance] = []
+    for utterance in utterances:
+        words = utterance.words
+        cuts = [
+            i + 1
+            for i in range(len(words) - 1)
+            if float(words[i + 1]["start"]) - float(words[i]["end"]) > max_gap
+        ]
+        if not cuts:
+            out.append(utterance)
+            continue
+        bounds = [0, *cuts, len(words)]
+        for n, (lo, hi) in enumerate(zip(bounds, bounds[1:])):
+            piece = words[lo:hi]
+            start = utterance.start if n == 0 else float(piece[0]["start"])
+            end = utterance.end if hi == len(words) else float(piece[-1]["end"])
+            if end <= start:
+                end = float(piece[-1]["end"])
+            out.append(TrackUtterance(start, end, _join(piece), piece))
+    return out
 
 
 def _cut_short(utterance: TrackUtterance, at: float) -> TrackUtterance:

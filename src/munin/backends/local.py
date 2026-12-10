@@ -24,9 +24,9 @@ from munin import paths
 from munin.backends.base import BackendUnavailable, Transcript
 from munin.capture.base import SessionRef
 from munin.config import Config
-from munin.pipeline.merge import TrackUtterance, merge_tracks
+from munin.pipeline.merge import TrackUtterance, merge_tracks, split_on_gaps
 
-__all__ = ["LocalBackend", "RUNNER_NICE"]
+__all__ = ["LocalBackend", "RUNNER_NICE", "STYLE_PROMPTS"]
 
 log = logging.getLogger("munin.backends.local")
 
@@ -34,6 +34,24 @@ RUNNER_NICE = 10
 EXIT_UNAVAILABLE = 2
 NORWEGIAN = "no"
 ENGLISH = "en"
+
+# What the runner hands Whisper as ``hotwords`` for every window when
+# ``style_prompt`` is on: one cased, punctuated sentence per language, so the
+# far-end track is written the same way. Only for the languages we have a
+# sentence in; an English prompt in front of Swedish audio is an invitation to
+# translate.
+#
+# Off by default, and measured, not guessed: on two real sessions (2026-12-09)
+# it took capitalised far-end rows from 6 % to 50 %, and it cost 11-25 % of the
+# words on *both* tracks, with whole minutes thinned out and the sentence
+# itself written into the transcript two or three times. A run without it
+# reproduced the old word counts to within two. Anything else that goes through
+# ``hotwords`` (the glossary's decode-time terms, spec 7.3) has to be measured
+# for the same loss before it ships.
+STYLE_PROMPTS = {
+    ENGLISH: "Okay, let's get started. Thanks, everyone, for joining today.",
+    NORWEGIAN: "Ok, da setter vi i gang. Takk for at dere kunne komme i dag.",
+}
 
 
 class LocalBackend:
@@ -92,12 +110,13 @@ class LocalBackend:
     def build_job(self, session: SessionRef) -> dict:
         manifest = model_store.read_manifest(paths.models_dir(self.home))
         names = self.model_names()
+        decodes = {NORWEGIAN: self.local.decode_no, ENGLISH: self.local.decode_en}
         models = {}
         for code in self.needed_languages():
             entry = manifest.models.get(names[code])
             if entry is None:
                 raise BackendUnavailable(f"model {names[code]!r} not pulled")
-            models[code] = {"name": names[code], "path": entry.path}
+            models[code] = {"name": names[code], "path": entry.path, "decode": decodes[code]}
         segments = []
         offset = 0.0
         directory = Path(session.directory)
@@ -120,6 +139,8 @@ class LocalBackend:
             "segments": segments,
             "models": models,
             "language": self.local.language,
+            "hotwords": dict(STYLE_PROMPTS) if self.local.style_prompt else {},
+            "repair": self.local.repair_holes,
             "device": self.local.device,
             "compute_type": self.local.compute_type,
             "cpu_threads": self.local.cpu_threads,
@@ -167,12 +188,21 @@ class LocalBackend:
 
     def to_transcript(self, result: dict) -> Transcript:
         tracks = result.get("tracks") or {}
-        mic = [_utterance(u) for u in tracks.get("mic", [])]
-        app = [_utterance(u) for u in tracks.get("app", [])]
+        mic = split_on_gaps(_utterance(u) for u in tracks.get("mic", []))
+        app = split_on_gaps(_utterance(u) for u in tracks.get("app", []))
         segments, words = merge_tracks(mic, app)
+        repairs = result.get("repairs") or []
+        if repairs:
+            log.info(
+                "repaired %d holes (%d words): %s", len(repairs),
+                sum(int(r.get("words") or 0) for r in repairs),
+                ", ".join(f"{r.get('track')} {float(r.get('start') or 0):.0f}-{float(r.get('end') or 0):.0f} s" for r in repairs),
+            )
+        probability = result.get("language_probability")
         return Transcript(
             segments=segments,
             language=result.get("language"),
+            language_probability=float(probability) if probability is not None else None,
             backend=self.name,
             model=result.get("model"),
             words=words,

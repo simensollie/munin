@@ -24,8 +24,11 @@ into the session directory (D24). `munin models pull` prepares the machine.
 
 | Stage | Spec | v1 |
 |---|---|---|
-| Language routing | §7.1 | Majority of three 30 s samples of track 2 (segment 1), per file. `language = "no"` or `"en"` in config skips detection |
-| ASR | §7.2 | faster-whisper (CTranslate2), word timestamps on, VAD filter on, beam 5 |
+| Language routing | §7.1 | Majority of three 30 s samples of track 2 (segment 1), per file. `language = "no"` or `"en"` in config skips detection. Norwegian (`no`, `nn`) goes to the Norwegian model; any other language is transcribed by large-v3 in that language, never forced to `en` (which makes Whisper translate). A third-language vote under 0.5 is read as English. The probability is in the sidecar as `language_probability` |
+| ASR | §7.2 | faster-whisper (CTranslate2), word timestamps on, VAD filter on, beam 5. `style_prompt = true` prompts every window through `hotwords` with one cased, punctuated sentence in `no` or `en` (`initial_prompt` only reaches the first window). **Off by default:** on two real sessions it raised capitalised far-end rows from 6 % to 50 % and lost 11-25 % of the words on both tracks |
+| Decoding | | Per model: `decode_no = "chunked"` decodes each stretch of speech on its own (faster-whisper's batched pipeline, `without_timestamps=False`); `decode_en = "sequential"` is Whisper's 30 s loop over the joined speech. Measured 2026-12-10 on one 73 min Norwegian and one 30 min English meeting, far-end track, as speech the VAD found with no word within 1.5 s: nb-whisper sequential 16 % (26 holes of 5 s or more), chunked 6 % (2 holes); large-v3 sequential 1 %, chunked 6 % |
+| Repair | | `repair_holes = true`: after decoding, speech the VAD found with no word within 1.5 s for 5 s or more is decoded once more on its own (sequential, VAD off) and put into its track. Neither decode mode prevents such holes; chunked on a second Norwegian meeting left four the sequential run did not have. The runner's result lists every repair (`repairs`) and the worker logs them |
+| Utterances | | An utterance with more than 2 s between two words is cut there (`merge.split_on_gaps`): the VAD removed that silence and the row must not span it |
 | Speaker attribution | §7.4 | Tier 1 only, from the two-track capture: track 1 is `You`, track 2 is `Meeting` |
 | Timeline | contracts §10 | Segment k offset by the summed durations of segments 1…k−1 |
 | Output | §7.5 | Unchanged: the worker renders and writes both files |

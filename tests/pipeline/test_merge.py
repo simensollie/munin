@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from munin.backends.base import TranscriptSegment
-from munin.pipeline.merge import TrackUtterance, merge_tracks
+from munin.pipeline.merge import TrackUtterance, merge_tracks, split_on_gaps
 from munin.pipeline.render import adjust_segments
 
 
@@ -211,3 +211,52 @@ def test_random_layouts_never_lose_a_word_and_rarely_lose_a_row():
         dropped += sum(1 for a in report if a["action"] == "dropped")
     assert rows > 10000
     assert dropped / rows < 0.01, (dropped, rows)
+
+
+# -- split_on_gaps -----------------------------------------------------------
+
+
+def test_an_utterance_spanning_a_silence_is_cut_at_the_silence():
+    # Ten words' worth of row, three minutes of nothing in the middle.
+    first = words(10.0, "one", "two", "three")
+    second = words(190.0, "four", "five", "six")
+    whole = TrackUtterance(10.0, 192.0, "one two three four five six", first + second)
+
+    head, tail = split_on_gaps([whole])
+
+    assert (head.start, head.end, head.text) == (10.0, first[-1]["end"], "one two three")
+    assert (tail.start, tail.end, tail.text) == (190.0, 192.0, "four five six")
+    assert head.words + tail.words == whole.words
+
+
+def test_a_pause_the_vad_would_have_kept_does_not_split():
+    spoken = words(0.0, "one") + words(2.0, "two")  # 1.5 s between the words
+    whole = TrackUtterance(0.0, 2.5, "one two", spoken)
+    assert split_on_gaps([whole]) == [whole]
+
+
+def test_several_silences_give_several_rows_and_keep_every_word():
+    spoken = words(0.0, "a", "b") + words(20.0, "c") + words(60.0, "d", "e")
+    pieces = split_on_gaps([TrackUtterance(0.0, 61.0, "a b c d e", spoken)])
+    assert [p.text for p in pieces] == ["a b", "c", "d e"]
+    assert [w for p in pieces for w in p.words] == list(spoken)
+    assert all(p.start < p.end for p in pieces)
+    assert all(a.end <= b.start for a, b in zip(pieces, pieces[1:]))
+
+
+def test_no_word_timings_passes_through():
+    whole = TrackUtterance(0.0, 300.0, "nothing to cut on")
+    assert split_on_gaps([whole]) == [whole]
+
+
+def test_a_split_row_no_longer_swallows_the_other_track():
+    # Before the split the mic row spanned 10..192 and the far end's turn at
+    # 100 sat inside it; now the three rows simply interleave.
+    mine = TrackUtterance(
+        10.0, 192.0, "first second", words(10.0, "first") + words(190.0, "second")
+    )
+    theirs = utt(100.0, 105.0, "in between", "in", "between")
+    segments, _ = merge_tracks(split_on_gaps([mine]), [theirs])
+    assert [(s.speaker, s.text) for s in segments] == [
+        ("You", "first"), ("Meeting", "in between"), ("You", "second"),
+    ]

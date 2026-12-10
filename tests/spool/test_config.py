@@ -357,6 +357,8 @@ def test_local_table_validates_enums_and_numbers(munin_home: Path) -> None:
         ("beam_size = 0", "beam_size"),
         ("cpu_threads = -1", "cpu_threads"),
         ('model_no = ""', "model_no"),
+        ('decode_no = "batched"', "decode_no"),
+        ('decode_en = ""', "decode_en"),
     ):
         write(munin_home, f"[transcribe.local]\n{body}\n")
         with pytest.raises(ConfigError, match=needle):

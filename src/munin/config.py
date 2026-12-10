@@ -155,6 +155,11 @@ fallback = []
 # language = "auto"          # auto | no | en; a fixed language skips detection
 # cpu_threads = 0            # 0 = half the cores
 # beam_size = 5
+# decode_no = "chunked"      # chunked | sequential. chunked decodes each stretch of speech on
+# decode_en = "sequential"   # its own; measured better for nb-whisper, worse for large-v3
+# repair_holes = true        # decode again any speech of 5 s or more that came back with no words
+# style_prompt = false       # experimental: prompt every window with a punctuated sentence.
+#                            # Better casing, but measured 11-25 % fewer words. Leave off.
 
 [idle]
 # Hold off the screensaver and the lock screen while recording.
@@ -258,6 +263,10 @@ class LocalConfig:
     language: str = "auto"
     cpu_threads: int = 0
     beam_size: int = 5
+    decode_no: str = "chunked"
+    decode_en: str = "sequential"
+    repair_holes: bool = True
+    style_prompt: bool = False
     keep_warm: bool = False
     defer_when_busy: bool = True
     busy_vram_free_mb: int = 7000
@@ -376,6 +385,10 @@ _SCALAR_FIELDS: dict[str, dict[str, type]] = {
         "language": str,
         "cpu_threads": int,
         "beam_size": int,
+        "decode_no": str,
+        "decode_en": str,
+        "repair_holes": bool,
+        "style_prompt": bool,
         "keep_warm": bool,
         "defer_when_busy": bool,
         "busy_vram_free_mb": int,
@@ -400,6 +413,7 @@ _BACKENDS = ("none", "local")
 _LOCAL_DEVICES = ("auto", "cuda", "cpu")
 _LOCAL_COMPUTE_TYPES = ("auto", "float16", "int8", "float32")
 _LOCAL_LANGUAGES = ("auto", "no", "en")
+_LOCAL_DECODES = ("chunked", "sequential")
 
 # For an ad-hoc `munin start` with no detected call: record the whole output
 # mix, or leave the app track silent.
@@ -519,6 +533,13 @@ def _local_table(raw: dict[str, Any], unknown: list[str]) -> LocalConfig:
             + ", ".join(_LOCAL_LANGUAGES)
             + f", got {local.language!r}"
         )
+    for name, value in (("decode_no", local.decode_no), ("decode_en", local.decode_en)):
+        if value not in _LOCAL_DECODES:
+            raise ConfigError(
+                f"[transcribe.local] {name} must be one of "
+                + ", ".join(_LOCAL_DECODES)
+                + f", got {value!r}"
+            )
     for name, value in (("cpu_threads", local.cpu_threads), ("beam_size", local.beam_size)):
         if value < 0 or (name == "beam_size" and value == 0):
             raise ConfigError(f"[transcribe.local] {name} must be positive, got {value}")

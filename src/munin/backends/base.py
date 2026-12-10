@@ -48,6 +48,8 @@ class Transcript:
     backend: str
     model: str | None = None
     words: list[dict] | None = field(default=None)
+    # How sure language detection was, 0..1. None when nothing was detected.
+    language_probability: float | None = None
 
 
 @runtime_checkable
