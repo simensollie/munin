@@ -24,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Sequence
 
-from munin import mixdown
+from munin import audiocheck, mixdown, notify
 from munin.backends import get_backend
 from munin.backends.base import BackendUnavailable
 from munin.config import Config, load as load_config
@@ -43,6 +43,22 @@ STALE_TRANSCRIBING_REASON = "worker restarted while this session was transcribin
 #: Default poll interval for the ``munin worker`` loop, seconds. Overridable
 #: with ``--interval``; not part of the frozen contract, so free to pick.
 DEFAULT_INTERVAL_SECONDS = 5.0
+
+
+#: Below this a recording with no words in it is a test, not a lost meeting.
+EMPTY_TRANSCRIPT_MIN_SECONDS = 60.0
+
+
+class SessionRejected(RuntimeError):
+    """The audio or the transcript is not what it claims to be.
+
+    Raised instead of writing a transcript that would mark the session
+    ``done``. ``code`` becomes ``error.code``; the audio is kept.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def _now_iso() -> str:
@@ -229,20 +245,67 @@ class Worker:
         session.transition("transcribing", by="munin-work", pending_reason=None)
 
         try:
+            levels = audiocheck.measure_session(session)
+            self._reject_noise(levels)
             transcript = run_pipeline(session, backend)
+            self._reject_empty(session, transcript, levels)
             self._write_transcript(session, transcript)
         except BackendUnavailable as exc:
             session.transition("pending", by="munin-work", pending_reason=exc.reason)
         except Exception as exc:
-            # Covers both a failing backend and a failure while writing the
-            # transcript out (disk full, unwritable session directory, ...):
-            # either way the session is unrecoverable without intervention, and its
-            # audio is retained rather than deleted (spec 11).
+            # Covers a failing backend, audio or a transcript that was rejected,
+            # and a failure while writing the transcript out (disk full,
+            # unwritable session directory, ...): either way the session is
+            # unrecoverable without intervention, and its audio is retained
+            # rather than deleted (spec 11).
+            code = exc.code if isinstance(exc, SessionRejected) else "internal"
+            log.error("session=%s failed code=%s: %s", session.id, code, exc)
             session.transition(
                 "failed",
                 by="munin-work",
-                error={"code": "internal", "message": str(exc), "at": _now_iso()},
+                error={"code": code, "message": str(exc), "at": _now_iso()},
             )
+            notify.send(
+                notify.transcription_failed(session.title, str(exc)),
+                enabled=self.config.notifications.enabled,
+                glyph=self.config.notifications.glyph,
+            )
+
+    @staticmethod
+    def _reject_noise(levels: dict[str, audiocheck.TrackLevels]) -> None:
+        """Refuse to transcribe tracks that are noise (see :mod:`munin.audiocheck`).
+
+        Whisper finds no words in noise and says so politely, so without this
+        a broken capture ends as ``done`` with an empty transcript.
+        """
+        corrupt = audiocheck.corrupt_tracks(levels)
+        if corrupt:
+            raise SessionRejected(
+                "audio-corrupt",
+                f"{', '.join(corrupt)} is noise, not audio: the capture is broken. "
+                "Run `munin doctor` before the next meeting.",
+            )
+
+    @staticmethod
+    def _reject_empty(
+        session: Session, transcript, levels: dict[str, audiocheck.TrackLevels]
+    ) -> None:
+        """Refuse a transcript with no words for a recording that had sound.
+
+        A silent recording legitimately has none, and so does a short test, so
+        both are let through. What is refused is the case that reads as
+        success and is not: minutes of audible audio and nothing written down.
+        """
+        if transcript.segments:
+            return
+        if (session.duration_seconds or 0.0) < EMPTY_TRANSCRIPT_MIN_SECONDS:
+            return
+        if not audiocheck.audible(levels):
+            return
+        raise SessionRejected(
+            "empty-transcript",
+            "the recording has sound on it but the transcript has no words",
+        )
 
     def _write_transcript(self, session: Session, transcript) -> None:
         """``transcribing`` -> ``done``: render, write the sidecar, then drop

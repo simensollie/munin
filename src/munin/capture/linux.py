@@ -175,7 +175,15 @@ def record_command(
         properties.append("node.dont-reconnect = true")
     if properties:
         argv += ["-P", "{ " + ", ".join(properties) + " }"]
-    argv += ["--format", "s16", "--rate", str(rate), "--channels", str(channels), "-"]
+    # ``--raw`` is not optional. Without it pw-record picks a container for
+    # stdout, and which one changed under us: PipeWire 1.6.12 writes an AU file
+    # (24-byte header, big-endian samples) where 1.6.9 wrote headerless
+    # little-endian. The encoder reads ``s16le``, so every sample came out
+    # byte-swapped: five sessions of full-scale noise, unrecoverable, and
+    # nothing failed. Say what the pipe carries rather than trust a default.
+    argv += [
+        "--raw", "--format", "s16", "--rate", str(rate), "--channels", str(channels), "-",
+    ]
     return argv
 
 

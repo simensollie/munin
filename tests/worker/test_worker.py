@@ -22,6 +22,7 @@ import pytest
 from munin.backends.base import BackendUnavailable, Transcript, TranscriptSegment
 from munin.config import Config
 from munin.spool import Segment, Session, StateError
+from munin.audiocheck import TrackLevels
 from munin.worker import STALE_TRANSCRIBING_REASON, Worker, _compute_gaps
 
 
@@ -409,3 +410,97 @@ def test_drain_skips_a_session_reopened_before_processing(tmp_path, monkeypatch)
 
     assert worker.drain() == 0, "a lost race must not take munin-work down"
     assert session.state == "pending"
+
+
+# ---------------------------------------------------------------------------
+# process(): a session is not ``done`` unless someone listened
+#
+# On 2026-12-16 a PipeWire update made every captured track byte-swapped noise.
+# The worker transcribed the noise, got no words and wrote ``done`` five times.
+
+
+class WordlessBackend:
+    name = "fake-wordless"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def available(self) -> bool:
+        return True
+
+    def transcribe(self, session) -> Transcript:
+        self.calls += 1
+        return Transcript(segments=[], language="no", backend=self.name, words=[])
+
+
+_SPEECH = TrackLevels(mean_db=-35.4, high_db=-79.2)
+_NOISE = TrackLevels(mean_db=-11.6, high_db=-16.4)
+_SILENT = TrackLevels(mean_db=-91.0, high_db=-91.0)
+
+
+def _process_with(tmp_path, monkeypatch, backend, levels, *, duration=817.0):
+    session = _make_session(tmp_path, state="pending")
+    session.duration_seconds = duration
+    worker = Worker(_config(tmp_path))
+    worker.spool = FakeSpool([session])
+    monkeypatch.setattr("munin.worker.get_backend", lambda name, config=None: backend)
+    monkeypatch.setattr("munin.worker.audiocheck.measure_session", lambda s: levels)
+    monkeypatch.setattr("munin.notify.shutil.which", lambda name: "/usr/bin/" + name)
+    worker.process(session)
+    return session, worker
+
+
+def test_noise_tracks_fail_the_session_before_any_transcription(
+    tmp_path, monkeypatch, _no_desktop_notifications
+):
+    backend = WordlessBackend()
+    session, worker = _process_with(
+        tmp_path, monkeypatch, backend, {"mic.opus": _NOISE, "app.opus": _NOISE}
+    )
+
+    assert session.state == "failed"
+    assert session.error["code"] == "audio-corrupt"
+    assert "mic.opus, app.opus" in session.error["message"]
+    assert backend.calls == 0
+    assert not (session.directory / "transcript.txt").exists()
+    # Kept in the inbox, and the user is told now rather than a week later.
+    assert worker.spool.unlinked == []
+    assert len(_no_desktop_notifications) == 1
+    assert "Transcription failed" in " ".join(_no_desktop_notifications[0])
+
+
+def test_an_empty_transcript_of_audible_audio_is_a_failure(tmp_path, monkeypatch):
+    session, _ = _process_with(
+        tmp_path, monkeypatch, WordlessBackend(), {"mic.opus": _SPEECH, "app.opus": _SILENT}
+    )
+
+    assert session.state == "failed"
+    assert session.error["code"] == "empty-transcript"
+    assert not (session.directory / "transcript.txt").exists()
+
+
+def test_an_empty_transcript_of_a_silent_recording_is_done(tmp_path, monkeypatch):
+    session, _ = _process_with(
+        tmp_path, monkeypatch, WordlessBackend(), {"mic.opus": _SILENT, "app.opus": _SILENT}
+    )
+    assert session.state == "done"
+
+
+def test_an_empty_transcript_of_a_short_test_recording_is_done(tmp_path, monkeypatch):
+    session, _ = _process_with(
+        tmp_path, monkeypatch, WordlessBackend(), {"mic.opus": _SPEECH}, duration=12.0
+    )
+    assert session.state == "done"
+
+
+def test_tracks_that_could_not_be_measured_never_fail_a_session(tmp_path, monkeypatch):
+    session, _ = _process_with(tmp_path, monkeypatch, WordlessBackend(), {})
+    assert session.state == "done"
+
+
+def test_good_audio_with_words_is_untouched_by_the_checks(tmp_path, monkeypatch):
+    session, _ = _process_with(
+        tmp_path, monkeypatch, SucceedingBackend(), {"mic.opus": _SPEECH, "app.opus": _SPEECH}
+    )
+    assert session.state == "done"
+    assert session.error is None

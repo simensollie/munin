@@ -64,10 +64,23 @@ def test_record_command_binds_one_stream():
     argv = record_command("1301", rate=48000, channels=1)
     assert argv == [
         "pw-record", "--target", "1301",
-        "--format", "s16", "--rate", "48000", "--channels", "1", "-",
+        "--raw", "--format", "s16", "--rate", "48000", "--channels", "1", "-",
     ]
     # The isolating form takes no capture-sink property: that would tap the mix.
     assert "stream.capture.sink" not in " ".join(argv)
+
+
+def test_record_command_always_asks_for_headerless_output():
+    # Without --raw pw-record chooses a container for stdout, and PipeWire
+    # 1.6.12 chose AU (big-endian) where 1.6.9 wrote raw little-endian: the
+    # encoder byte-swapped five sessions into noise. Every form must say it.
+    for argv in (
+        record_command("1301", rate=48000, channels=1),
+        record_command(None, rate=48000, channels=1),
+        record_command(None, rate=48000, channels=1, capture_sink=True, dont_reconnect=True),
+    ):
+        assert "--raw" in argv
+        assert argv[-1] == "-"
 
 
 def test_record_command_omits_target_for_the_default_source():

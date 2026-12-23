@@ -87,3 +87,21 @@ def two_track(tmp_path: Path) -> Callable[..., tuple[Path, Path]]:
         return (paths[0], paths[1])
 
     return _make
+
+
+@pytest.fixture(autouse=True)
+def _no_desktop_notifications(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """No test may pop a real notification on the machine running the suite.
+
+    The worker notifies when a session fails, and several suites drive it into
+    failure on purpose. Tests that care about a notification inject a runner or
+    read the argv collected here.
+    """
+    sent: list[list[str]] = []
+
+    def _capture(argv) -> int:
+        sent.append(list(argv))
+        return 0
+
+    monkeypatch.setattr("munin.notify._run", _capture)
+    return sent

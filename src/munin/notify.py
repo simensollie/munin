@@ -191,6 +191,20 @@ def track_failed(
     )
 
 
+def transcription_failed(title: str, reason: str) -> Notification:
+    """A captured session could not be turned into a transcript.
+
+    Sent by the worker, once, when a session goes to ``failed``. A failure the
+    user is not told about is found a week later, when the meetings are gone.
+    """
+    return Notification(
+        title="Transcription failed",
+        body=f"{title}: {reason}",
+        urgency="critical",
+        timeout_ms=0,
+    )
+
+
 def capture_widened(app_label: str, *, session_id: str | None = None) -> Notification:
     """The app's own stream could not be bound, so the desktop mix is being taken.
 
