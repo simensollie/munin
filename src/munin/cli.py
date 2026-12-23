@@ -212,6 +212,11 @@ def build_parser() -> argparse.ArgumentParser:
     doctor = sub.add_parser("doctor", help="check this machine")
     doctor.add_argument("--json", action="store_true")
 
+    sub.add_parser(
+        "selftest",
+        help="record a test tone through the real capture path (silent, about 5 s)",
+    )
+
     setup = sub.add_parser("setup", help="create the data root and a default config")
     setup.add_argument("--non-interactive", action="store_true")
     # install.sh step 7 calls this: create the root and write config.toml, then
@@ -721,6 +726,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return int(doctor.main(_config(), as_json=bool(args.json)))
 
 
+def _cmd_selftest(args: argparse.Namespace) -> int:
+    from munin import selftest
+
+    result = selftest.run_and_record()
+    versions = ", ".join(f"{name} {version}" for name, version in result.versions.items())
+    print(f"capture self-test: {'ok' if result.ok else 'FAIL'}  {result.detail}")
+    print(f"toolchain: {versions}")
+    return 0 if result.ok else 5
+
+
 def _cmd_m365(args: argparse.Namespace) -> int:
     """Sign in, sign out, or look. Talks to Microsoft directly, never to munin-rec.
 
@@ -873,6 +888,7 @@ _DISPATCH = {
     "mix": _cmd_mix,
     "event": _cmd_event,
     "doctor": _cmd_doctor,
+    "selftest": _cmd_selftest,
     "setup": _cmd_setup,
     "m365": _cmd_m365,
     "models": _cmd_models,

@@ -78,7 +78,8 @@ Installing on an Omarchy machine (never runs `sudo`; prints what it cannot do):
 ```bash
 ./install.sh --dry-run    # print the plan, touch nothing
 ./install.sh              # venv, plugin, keybind, systemd unit, data root
-munin doctor              # 30 checks; exit 5 if any fail
+munin doctor              # 31 checks; exit 5 if any fail
+munin selftest            # record a silent test tone through the real capture path; run after system updates
 ```
 
 Three processes, kept separate on purpose: `munin-rec` captures and never

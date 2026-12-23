@@ -112,6 +112,12 @@ class DoctorEnv:
     def which(self, name: str) -> str | None:
         return shutil.which(name, path=self.env.get("PATH", os.defpath))
 
+    def toolchain_versions(self) -> dict[str, str]:
+        """Installed PipeWire, WirePlumber and ffmpeg versions. A seam for tests."""
+        from munin import selftest
+
+        return selftest.toolchain_versions()
+
 
 # ---------------------------------------------------------------------------
 # Plumbing
@@ -199,6 +205,32 @@ def check_ffmpeg(env: DoctorEnv) -> CheckResult:
 
 def check_pw_record(env: DoctorEnv) -> CheckResult:
     return _tool_check(env, "pw-record", "pw-record", "pipewire")
+
+
+def check_capture_selftest(env: DoctorEnv) -> CheckResult:
+    """Has the capture path been proven for the versions installed now?
+
+    Reads the record of the last ``munin selftest``; it does not run one, so
+    doctor stays read-only and fast. The daemon runs the test by itself at
+    start when the toolchain changed.
+    """
+    from munin import selftest
+
+    name = "capture self-test"
+    record = selftest.load_record(selftest.record_path(env.env))
+    if record is None:
+        return CheckResult(name, "warn", "never run; run `munin selftest`")
+    tested = ", ".join(f"{tool} {version}" for tool, version in record.versions.items())
+    if not record.ok:
+        return CheckResult(name, "fail", f"{record.detail} ({tested}, {record.at})")
+    current = env.toolchain_versions()
+    if dict(record.versions) != dict(current):
+        return CheckResult(
+            name,
+            "warn",
+            f"passed for {tested}, but the installed versions differ; run `munin selftest`",
+        )
+    return CheckResult(name, "ok", f"{record.detail} ({tested}, {record.at})")
 
 
 def check_pw_dump_tool(env: DoctorEnv) -> CheckResult:
@@ -942,6 +974,7 @@ CHECKS: tuple[Check, ...] = (
     Check("python", "all", check_python),
     Check("ffmpeg", "all", check_ffmpeg),
     Check("pw-record", "linux", check_pw_record),
+    Check("capture self-test", "linux", check_capture_selftest),
     Check("pw-dump", "linux", check_pw_dump_tool),
     Check("XDG_RUNTIME_DIR", "all", check_runtime_dir),
     Check("pipewire", "linux", check_pipewire),

@@ -48,11 +48,8 @@ AUDIBLE_DB = -50.0
 #: Enough audio to judge by; a mis-framed capture is noise from its first second.
 SAMPLE_SECONDS = 600
 
-_FILTER = (
-    "asplit[full][high];"
-    "[full]volumedetect[a];"
-    "[high]highpass=f=8000,highpass=f=8000,volumedetect[b]"
-)
+#: The second measurement: what is left above 8 kHz.
+HIGH_BAND = "highpass=f=8000,highpass=f=8000"
 _MEAN = re.compile(r"Parsed_volumedetect_(\d+) .*mean_volume:\s*(-?[\d.]+|-?inf) dB")
 
 
@@ -84,14 +81,22 @@ def parse_levels(stderr: str) -> TrackLevels | None:
     return TrackLevels(mean_db=full, high_db=high)
 
 
-def measure(path: Path, *, ffmpeg: str = "ffmpeg") -> TrackLevels | None:
-    """Levels for one track, or ``None`` when they cannot be measured."""
+def measure(
+    path: Path, *, ffmpeg: str = "ffmpeg", branch: str = HIGH_BAND
+) -> TrackLevels | None:
+    """Levels for one track, or ``None`` when they cannot be measured.
+
+    ``branch`` is the filter the second measurement is taken through. The
+    default is the band above 8 kHz; the capture self-test passes a narrow
+    band around its tone instead, and reads ``high_db`` as "in that band".
+    """
     if not Path(path).is_file() or shutil.which(ffmpeg) is None:
         return None
     argv = [
         ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "info",
         "-t", str(SAMPLE_SECONDS), "-i", str(path),
-        "-filter_complex", _FILTER,
+        "-filter_complex",
+        f"asplit[full][part];[full]volumedetect[a];[part]{branch},volumedetect[b]",
         "-map", "[a]", "-f", "null", "-",
         "-map", "[b]", "-f", "null", "-",
     ]

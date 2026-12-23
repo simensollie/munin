@@ -2165,6 +2165,16 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging(config, level=logging.DEBUG if args.verbose else logging.INFO)
     try:
         daemon = Daemon(config)
+        # After an update to the audio toolchain, prove the capture path still
+        # carries audio before a meeting depends on it. Here and not in run():
+        # it touches the real audio server, which a Daemon under test must
+        # never do.
+        from munin import selftest
+
+        if selftest.get_selftest() is not None:
+            selftest.start_background_check(
+                notifier=daemon.notifier, busy=lambda: daemon.session is not None
+            )
         return daemon.run()
     except IpcError as exc:
         log.error("%s", exc)

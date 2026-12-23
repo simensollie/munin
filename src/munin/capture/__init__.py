@@ -28,6 +28,7 @@ __all__ = [
     "Capturer",
     "SessionRef",
     "get_capturer",
+    "get_selftest",
     "recover_capture",
     "segment_filenames",
 ]
@@ -81,3 +82,15 @@ def get_capturer(platform: str | None = None) -> type[Capturer]:
             f"capture backend {module_name} is not implemented yet"
         ) from None
     return getattr(module, class_name)
+
+
+def get_selftest(platform: str | None = None):
+    """The capture self-test module for ``platform``, or ``None`` where there is none.
+
+    A module with ``toolchain_versions()`` and ``record_tone(tone, out, rate=)``;
+    :mod:`munin.selftest` owns everything platform-free around them.
+    """
+    key = platform or sys.platform
+    if not key.startswith("linux"):
+        return None
+    return importlib.import_module("munin.capture.selftest_linux")

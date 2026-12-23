@@ -205,6 +205,21 @@ def transcription_failed(title: str, reason: str) -> Notification:
     )
 
 
+def capture_selftest_failed(detail: str) -> Notification:
+    """The capture path does not carry audio after a system update.
+
+    Sent by the daemon at start, when the audio toolchain changed
+    and the self-test then failed. Critical and sticky: the next recording
+    would be lost, and the user has to know before the meeting, not after.
+    """
+    return Notification(
+        title="Munin cannot record",
+        body=f"Capture self-test failed: {detail}. Run `munin selftest`.",
+        urgency="critical",
+        timeout_ms=0,
+    )
+
+
 def capture_widened(app_label: str, *, session_id: str | None = None) -> Notification:
     """The app's own stream could not be bound, so the desktop mix is being taken.
 
